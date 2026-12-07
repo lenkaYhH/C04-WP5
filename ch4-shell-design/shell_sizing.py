@@ -1,4 +1,4 @@
-    """WP5 Chapter 4: main structural shell sizing (Group C04).
+"""WP5 Chapter 4: main structural shell sizing (Group C04).
 
 Sizes the wall thickness t1 of the main structural shell for buckling under the
 launch loads, with and without internal pressure, using the WP5 reader
