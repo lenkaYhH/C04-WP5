@@ -1,92 +1,97 @@
 # Basically a modified version of shell_sizing.py that adds the panel, bracket and fastener masses from Chapter 5 to the spacecraft mass, resizes the shell with the AE1222-II method until the total mass converges, checks the design bounds, and runs the sensitivity cases.
 
+
 import numpy as np
+import shell_sizing as s
 
-g = 9.81
-R, L = 0.4685, 2.0                 # shell radius and length [m] (Chapter 3)
-M_WP2 = 1119.07                    # wet mass with margins, WP2 Table 3.1 [kg]
-M_SHELL_WP2 = 2*np.pi*R*0.0025*L*2810   # WP2 shell, 2.5 mm Al 7075-T6 [kg]
-M_OTHER = M_WP2 - M_SHELL_WP2      # everything except the shell [kg]
-N_AX, N_LAT = 6.0, 7.5             # launch load factors [g] (SHELL-01)
-SF_ULT, SF_YLD = 2.0, 1.25         # safety factors (Table 2.2)
-P_STRENGTH, P_BUCKLING = 5e5, 4e5  # pressure difference [Pa] (AS-04)
+AL = s.MATERIALS["Al 7075-T6"]
 
-MATERIALS = {   # ASM data sheets
-    "Al 7075-T6": dict(E=71.7e9,  nu=0.33,  rho=2810, sy=503e6, su=572e6),
-    "Ti-6Al-4V":  dict(E=113.8e9, nu=0.342, rho=4430, sy=880e6, su=950e6),
+# ----- WP2 allowance removed (WP2 Table 3.1, note b) [kg] -----
+M_WP2_STRUCT_PLACEHOLDER = 64.3      # unsized panels and brackets, nominal
+
+# ----- Masses added from Chapter 5 [kg] (group sheet, tab 5.4/5.5) -----
+N_FASTENERS = 6*3*4 + 36*4           # 18 panel-shell + 36 closing brackets, 4 bolts each
+ADDED = {
+    "transverse panels": 4.132 + 3.1986 + 3.1986,   # bottom, middle, top
+    "closing panels":    26.169,                    # 6 walls
+    "tank brackets":     1.221831,                  # 4 + 4 lugs, WP4 scaling
+    "L-brackets":        0.0,                       # TODO: m_a not in the sheet yet (54 brackets)
+    "fasteners":         N_FASTENERS*0.001783426,   # mass per bolt from the sheet
 }
 
-def applied_stress(t, m):
-    """Design compressive stress: axial load plus base bending moment (AS-02, AS-10)."""
-    P = m*g*N_AX
-    M = m*g*N_LAT*L/2
-    return SF_ULT*(P/(2*np.pi*R*t) + M/(np.pi*R**2*t))
+# ----- Bounds and constraints (5.6.1) -----
+L_MIN = 1.72          # tank stack, WP2 Table 2.6 (0.850 + 0.87 m), mounts on top
+T_MIN = 1.0e-3        # minimum gauge; not active as long as buckling needs more
+STRUC_NOMINAL = 109.28  # WP2 Table 3.1, STRUC nominal mass [kg]
+M_MECHANISMS = 45.0 - 41.4  # WP2 Table 3.1 note b minus WP2 shell (hinges, drives, hold-downs)
 
-def euler_stress(mat):
-    """Reader eq. 4.1 with I/A = R^2/2 for a thin-walled tube."""
-    return np.pi**2*mat["E"]*R**2/(2*L**2)
 
-def shell_buckling_stress(t, mat, p):
-    """Reader eqs. 4.2-4.4, with lambda chosen to minimise k."""
-    E, nu = mat["E"], mat["nu"]
-    Q = p/E*(R/t)**2
-    c = 12*L**4*(1-nu**2)/(np.pi**4*R**2*t**2)
-    lam = np.sqrt(c)               # minimises k = lam + c/lam
-    k = lam + c/lam
-    factor = 1.983 - 0.983*np.exp(-23.14*Q)
-    return factor*k*np.pi**2*E/(12*(1-nu**2))*(t/L)**2
-
-def ae1222_stress(t, mat):
-    """Empirical cylinder buckling stress from AE1222-II (Lecture 2, Tutorial 2)."""
-    return mat["E"]*(9*(t/R)**1.6 + 0.16*(t/L)**1.3)
-
-def classical_stress(t, mat):
-    """Buckling stress of a perfect cylinder (reader method with the lowest k, no pressure)."""
-    return mat["E"]*t/(R*np.sqrt(3*(1-mat["nu"]**2)))
-
-def shell_mass(t, mat, caps):
-    m = 2*np.pi*R*t*L*mat["rho"]
-    if caps:                       # two hemispherical caps, same thickness (AS-12)
-        m += 2*2*np.pi*R**2*t*mat["rho"]
-    return m
-
-def size(mat, pressurised, method="reader"):
+def size_with(m_other, n_lat, h_frac):
+    """Thinnest AE1222-II wall (rounded up to 0.1 mm) for a given non-shell mass."""
     ts = np.linspace(0.3e-3, 8e-3, 77001)
-    t = 2.5e-3
-    for _ in range(50):
-        m = M_OTHER + shell_mass(t, mat, pressurised)
-        if method == "reader":
-            crit = shell_buckling_stress(ts, mat, P_BUCKLING if pressurised else 0.0)
-        else:
-            crit = ae1222_stress(ts, mat)
-        t_new = ts[np.argmax(crit >= applied_stress(ts, m))]
-        if pressurised:
-            t_new = max(t_new, SF_ULT*P_STRENGTH*R/mat["su"])
-        if abs(t_new - t) < 1e-8:
+    m = m_other + s.shell_mass(ts, AL, False)
+    P = m*s.g*s.N_AX
+    M = m*s.g*n_lat*s.L*h_frac
+    sa = s.SF_ULT*(P/(2*np.pi*s.R*ts) + M/(np.pi*s.R**2*ts))
+    ok = s.ae1222_stress(ts, AL) >= sa
+    if not ok.any():
+        raise ValueError("No wall up to 8 mm passes AE1222-II buckling")
+    t = ts[np.argmax(ok)]
+    return max(np.ceil(t*1e4 - 1e-9)/1e4, T_MIN)
+
+
+def converge(added, n_lat=s.N_LAT, h_frac=0.5, tol=1e-3):
+    """Iterate total mass and wall thickness until the mass stops changing."""
+    m_other = s.M_OTHER - M_WP2_STRUCT_PLACEHOLDER + sum(added.values())
+    t, m_old = 2.5e-3, 0.0
+    for i in range(1, 51):
+        m = m_other + s.shell_mass(t, AL, False)
+        if abs(m - m_old) < tol:
             break
-        t = t_new
-    return np.ceil(t*1e4 - 1e-9)/1e4   # round up to 0.1 mm
+        m_old = m
+        t = size_with(m_other, n_lat, h_frac)
+    return t, m, i
+
+
+def stresses(t, m, n_lat=s.N_LAT, h_frac=0.5):
+    """Applied compressive stress without safety factor [Pa]."""
+    P = m*s.g*s.N_AX
+    M = m*s.g*n_lat*s.L*h_frac
+    return P/(2*np.pi*s.R*t) + M/(np.pi*s.R**2*t)
+
 
 if __name__ == "__main__":
-    for name, mat in MATERIALS.items():
-        print(f"{name}: Euler stress = {euler_stress(mat)/1e6:.0f} MPa, "
-              f"t for 5 bar = {SF_ULT*P_STRENGTH*R/mat['su']*1e3:.2f} mm")
-        for pressurised in (False, True):
-            t = size(mat, pressurised)
-            m = M_OTHER + shell_mass(t, mat, pressurised)
-            sa = applied_stress(t, m)
-            sc = shell_buckling_stress(t, mat, P_BUCKLING if pressurised else 0.0)
-            print(f"  pressurised={pressurised}: t = {t*1e3:.1f} mm, "
-                  f"shell = {shell_mass(t, mat, pressurised):.1f} kg, total = {m:.1f} kg, "
-                  f"applied = {sa/1e6:.1f} MPa, critical = {sc/1e6:.1f} MPa, MS = {sc/sa-1:.2f}")
-        t = size(mat, False, method="ae1222")
-        m = M_OTHER + shell_mass(t, mat, False)
-        sa, sc = applied_stress(t, m), ae1222_stress(t, mat)
-        print(f"  AE1222-II, no pressure: t = {t*1e3:.1f} mm, "
-              f"shell = {shell_mass(t, mat, False):.1f} kg, total = {m:.1f} kg, "
-              f"applied = {sa/1e6:.1f} MPa, critical = {sc/1e6:.1f} MPa, MS = {sc/sa-1:.2f}")
-        t = 1.8e-3
-        m = M_OTHER + shell_mass(t, mat, False)
-        print(f"  Reader design (1.8 mm) checked with AE1222-II: MS = "
-              f"{ae1222_stress(t, mat)/applied_stress(t, m)-1:.2f}, "
-              f"ratio to perfect cylinder = {ae1222_stress(t, mat)/classical_stress(t, mat):.2f}")
+    print("Added masses [kg]:")
+    for k, v in ADDED.items():
+        print(f"  {k:18s} {v:7.2f}")
+    print(f"  {'total':18s} {sum(ADDED.values()):7.2f}   (WP2 allowance removed: {M_WP2_STRUCT_PLACEHOLDER})")
+
+    t, m, n = converge(ADDED)
+    m_shell = s.shell_mass(t, AL, False)
+    sig = stresses(t, m)
+    print(f"\nConverged in {n} steps: t1 = {t*1e3:.1f} mm, shell = {m_shell:.1f} kg, total = {m:.1f} kg")
+
+    print("\nChecks:")
+    ms_buck = s.ae1222_stress(t, AL)/(s.SF_ULT*sig) - 1
+    ms_eul = s.euler_stress(AL)/(s.SF_ULT*sig) - 1
+    ms_yld = AL["sy"]/(s.SF_YLD*sig) - 1
+    m_struc = M_MECHANISMS + m_shell + sum(ADDED.values())
+    print(f"  Buckling AE1222-II  MS = {ms_buck:.2f}")
+    print(f"  Euler column        MS = {ms_eul:.0f}")
+    print(f"  Yield (SF 1.25)     MS = {ms_yld:.2f}")
+    print(f"  L = {s.L} m >= L_MIN = {L_MIN} m: {s.L >= L_MIN}")
+    print(f"  T_MIN active: {np.isclose(t, T_MIN)}")
+    print(f"  STRUC nominal = {m_struc:.1f} kg <= {STRUC_NOMINAL} kg: {m_struc <= STRUC_NOMINAL}")
+
+    print("\nSensitivity:")
+    up = {k: 1.2*v for k, v in ADDED.items()}
+    dn = {k: 0.8*v for k, v in ADDED.items()}
+    for label, kw, added in (
+        ("baseline",          {},              ADDED),
+        ("lateral load 3g",   {"n_lat": 3.0},  ADDED),
+        ("load height 0.6 L", {"h_frac": 0.6}, ADDED),
+        ("added mass +20%",   {},              up),
+        ("added mass -20%",   {},              dn),
+    ):
+        t, m, _ = converge(added, **kw)
+        print(f"  {label:18s}: t1 = {t*1e3:.1f} mm, shell = {s.shell_mass(t, AL, False):.1f} kg, total = {m:.1f} kg")
