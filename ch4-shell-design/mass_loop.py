@@ -1,6 +1,13 @@
-# Basically a modified version of shell_sizing.py that adds the panel, bracket and fastener masses from Chapter 5 to the spacecraft mass, resizes the shell with the AE1222-II method until the total mass converges, checks the design bounds, and runs the sensitivity cases.
+"""WP5 Chapter 6: mass convergence, bounds and sensitivity (Group C04).
 
+Takes the Ch4 spacecraft mass, removes the WP2 allowance for unsized panels and
+brackets, adds the panel, bracket and fastener masses from Chapter 5, and resizes
+the shell with the AE1222-II method until the total mass converges. Then checks
+the design bounds and runs the sensitivity cases.
 
+Mass convention (same as Ch4): WP2 masses are swapped at face value. The WP2
+subsystem and system margins on everything else are kept.
+"""
 import numpy as np
 import shell_sizing as s
 
@@ -17,6 +24,7 @@ ADDED = {
     "tank brackets":     1.221831,                  # 4 + 4 lugs, WP4 scaling
     "L-brackets":        0.0,                       # TODO: m_a not in the sheet yet (54 brackets)
     "fasteners":         N_FASTENERS*0.001783426,   # mass per bolt from the sheet
+    "antenna base":      40.0 - 37.1,               # HGA now 40 kg incl. base; WP2 had 37.1 kg
 }
 
 # ----- Bounds and constraints (5.6.1) -----
@@ -26,11 +34,11 @@ STRUC_NOMINAL = 109.28  # WP2 Table 3.1, STRUC nominal mass [kg]
 M_MECHANISMS = 45.0 - 41.4  # WP2 Table 3.1 note b minus WP2 shell (hinges, drives, hold-downs)
 
 
-def size_with(m_other, n_lat, h_frac):
+def size_with(m_other, n_lat, h_frac, n_ax=s.N_AX):
     """Thinnest AE1222-II wall (rounded up to 0.1 mm) for a given non-shell mass."""
     ts = np.linspace(0.3e-3, 8e-3, 77001)
     m = m_other + s.shell_mass(ts, AL, False)
-    P = m*s.g*s.N_AX
+    P = m*s.g*n_ax
     M = m*s.g*n_lat*s.L*h_frac
     sa = s.SF_ULT*(P/(2*np.pi*s.R*ts) + M/(np.pi*s.R**2*ts))
     ok = s.ae1222_stress(ts, AL) >= sa
@@ -40,7 +48,7 @@ def size_with(m_other, n_lat, h_frac):
     return max(np.ceil(t*1e4 - 1e-9)/1e4, T_MIN)
 
 
-def converge(added, n_lat=s.N_LAT, h_frac=0.5, tol=1e-3):
+def converge(added, n_lat=s.N_LAT, h_frac=0.5, n_ax=s.N_AX, tol=1e-3):
     """Iterate total mass and wall thickness until the mass stops changing."""
     m_other = s.M_OTHER - M_WP2_STRUCT_PLACEHOLDER + sum(added.values())
     t, m_old = 2.5e-3, 0.0
@@ -49,7 +57,7 @@ def converge(added, n_lat=s.N_LAT, h_frac=0.5, tol=1e-3):
         if abs(m - m_old) < tol:
             break
         m_old = m
-        t = size_with(m_other, n_lat, h_frac)
+        t = size_with(m_other, n_lat, h_frac, n_ax)
     return t, m, i
 
 
@@ -90,6 +98,7 @@ if __name__ == "__main__":
         ("baseline",          {},              ADDED),
         ("lateral load 3g",   {"n_lat": 3.0},  ADDED),
         ("load height 0.6 L", {"h_frac": 0.6}, ADDED),
+        ("WP2 loads (6g axial)", {"n_ax": 6.0}, ADDED),
         ("added mass +20%",   {},              up),
         ("added mass -20%",   {},              dn),
     ):
