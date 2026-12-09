@@ -13,7 +13,7 @@ R, L = 0.4685, 2.0                 # shell radius and length [m] (Chapter 3)
 M_WP2 = 1119.07                    # wet mass with margins, WP2 Table 3.1 [kg]
 M_SHELL_WP2 = 2*np.pi*R*0.0025*L*2810   # WP2 shell, 2.5 mm Al 7075-T6 [kg]
 M_OTHER = M_WP2 - M_SHELL_WP2      # everything except the shell [kg]
-N_AX, N_LAT = 6.0, 7.5             # launch load factors [g] (SHELL-01)
+N_AX, N_LAT = 11.0, 7.5            # launch load factors [g] (SHELL-01)
 SF_ULT, SF_YLD = 2.0, 1.25         # safety factors (Table 2.2)
 P_STRENGTH, P_BUCKLING = 5e5, 4e5  # pressure difference [Pa] (AS-04)
 
@@ -91,8 +91,8 @@ if __name__ == "__main__":
         print(f"  AE1222-II, no pressure: t = {t*1e3:.1f} mm, "
               f"shell = {shell_mass(t, mat, False):.1f} kg, total = {m:.1f} kg, "
               f"applied = {sa/1e6:.1f} MPa, critical = {sc/1e6:.1f} MPa, MS = {sc/sa-1:.2f}")
-        t = 1.8e-3
+        t = size(mat, False)                # classical (reader) design thickness
         m = M_OTHER + shell_mass(t, mat, False)
-        print(f"  Reader design (1.8 mm) checked with AE1222-II: MS = "
+        print(f"  Classical design ({t*1e3:.1f} mm) checked with AE1222-II: MS = "
               f"{ae1222_stress(t, mat)/applied_stress(t, m)-1:.2f}, "
               f"ratio to perfect cylinder = {ae1222_stress(t, mat)/classical_stress(t, mat):.2f}")
